@@ -1,0 +1,1 @@
+time_ms,ready,armed,mode,left_count,right_count,left_mps,right_mps,gps_valid,latitude,longitude,imu_valid,roll_deg,pitch_deg,heading_valid,heading_deg,fix_ms,epoch,right_m,forward_m,yaw_deg,limit_mps,phase,selection,target_right_m,target_forward_m,remaining_m,line_offset_m,line_yaw_error_deg,last_pulse
