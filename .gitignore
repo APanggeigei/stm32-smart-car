@@ -1,0 +1,10 @@
+Objects/
+Listings/
+records/
+__pycache__/
+*.pyc
+*.uvguix.*
+*.uvoptx
+DebugConfig/
+.venv/
+.env*
