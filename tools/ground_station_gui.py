@@ -262,7 +262,7 @@ class GroundStation:
 
     def _layout(self):
         r = self.root
-        r.title("STM32 小车地面站")
+        r.title("STM32 小车地面站 · 精确停车" if self.local else "STM32 小车地面站")
         r.geometry("1180x760")
         r.minsize(920, 650)
         r.configure(bg=BG)
@@ -300,6 +300,22 @@ class GroundStation:
         self.stop_button = ttk.Button(connection, text="停止  Esc", style="Stop.TButton",
                                       command=self.stop)
         self.stop_button.pack(side="right")
+        if self.local:
+            self.port_entry.configure(width=9)
+            self.baud_entry.configure(width=8)
+            self.connect_button.configure(width=6)
+            self.goal_x, self.goal_y = tk.StringVar(), tk.StringVar()
+            self.coord_inputs = []
+            self.updating_goal = False
+            for title, var in (("右 X (m)", self.goal_x), ("前 Y (m)", self.goal_y)):
+                self.label(connection, title, color=MUTED, size=9).pack(side="left", padx=(8, 3))
+                entry = ttk.Entry(connection, width=7, textvariable=var, state="disabled")
+                entry.pack(side="left")
+                self.coord_inputs.append(entry)
+                var.trace_add("write", self.edit_coordinates)
+            self.precise_button = ttk.Button(connection, text="预选", width=4, state="disabled",
+                                             command=self.select_coordinates)
+            self.precise_button.pack(side="left", padx=5)
 
         body = tk.Frame(r, bg=BG)
         body.pack(fill="both", expand=True, padx=22)
@@ -601,6 +617,24 @@ class GroundStation:
         if self.fresh(time.monotonic()) and self.row["armed"] == "0":
             self.request(f"HEADING,{degrees:.6f}", "初始航向")
 
+    def edit_coordinates(self, *_):
+        if not self.updating_goal and self.target and not self.want_armed:
+            self.clear_goal()
+            self.message.set("坐标已修改，请重新预选。")
+
+    def select_coordinates(self):
+        if not self.can_setup(time.monotonic()):
+            return
+        try:
+            point = tuple(round(float(var.get()), 3) for var in (self.goal_x, self.goal_y))
+            if not all(map(math.isfinite, point)):
+                raise ValueError
+        except ValueError:
+            self.clear_goal()
+            self.message.set("请填写 X、Y 坐标，单位为米，最多保留三位小数。")
+            return
+        self.select_target(point)
+
     def select_target(self, position, line=False):
         if self.local:
             if (self.pending or self.navigating or self.driving or not self.local_valid(time.monotonic())
@@ -629,6 +663,10 @@ class GroundStation:
         self.target = self.plot.target = position
         self.plot.draw()
         if self.local:
+            self.updating_goal = True
+            self.goal_x.set(f"{position[0]:.3f}")
+            self.goal_y.set(f"{position[1]:.3f}")
+            self.updating_goal = False
             self.show_remaining()
         else:
             self.coordinates.set(f"目标  {position[0]:.7f}, {position[1]:.7f}")
@@ -642,9 +680,9 @@ class GroundStation:
                 side = ((self.pose.right_m - self.line_ref.right_m) * math.cos(a) -
                         (self.pose.forward_m - self.line_ref.forward_m) * math.sin(a))
                 yaw = self.pose.yaw_deg - self.line_ref.yaw_deg
-                self.coordinates.set(f"余 {d:.2f} m  ·  估偏 {side*100:+.1f} cm  ·  {yaw:+.2f}°")
+                self.coordinates.set(f"余 {d:.3f} m  ·  估偏 {side*100:+.1f} cm  ·  {yaw:+.2f}°")
                 return ("LINE5", x, y, round(d, 4), round(side, 4), round(yaw, 2))
-            self.coordinates.set(f"({x:.2f}, {y:.2f}) m   ·   相距 {d:.2f} m")
+            self.coordinates.set(f"({x:.3f}, {y:.3f}) m   ·   估距 {d*100:.1f} cm")
             return ("GOTO", x, y, round(d, 4), "", "")
         return ("",) * 6
 
@@ -722,6 +760,8 @@ class GroundStation:
         if old is None or old.epoch != pose.epoch:
             self.reset_epoch = None
             self.clear_goal()
+            self.goal_x.set("")
+            self.goal_y.set("")
             self.plot.reset()
             if old and self.want_armed:
                 self.stop("坐标原点变化，已发送停车。")
@@ -865,9 +905,12 @@ class GroundStation:
                                          row["mode"] not in ("0", "1")):
             self.stop("车辆状态变化，已取消手动行驶并发送停车。")
         if prior and prior["armed"] == "1" and row["armed"] == "0":
+            if self.local and self.navigating and row["mode"] == "0":
+                self.message.set("导航已停止，未确认到达。请查看估距和车辆状态。")
+            else:
+                self.message.set("车辆已到达并停车。" if row["mode"] == "3" else "车辆已退出解锁。")
             self.navigating = False
             self.want_armed = False
-            self.message.set("车辆已到达并停车。" if row["mode"] == "3" else "车辆已退出解锁。")
         if self.local:
             return
         position = (row["latitude"], row["longitude"]) if row["gps_valid"] == "1" else None
@@ -971,6 +1014,8 @@ class GroundStation:
         if self.local:
             can_heading = self.can_setup(now)
             self.zero_btn.configure(state="normal" if can_heading else "disabled")
+            for widget in (*self.coord_inputs, self.precise_button):
+                widget.configure(state="normal" if can_heading else "disabled")
             selectable = self.local_valid(now) and free and not self.navigating and row["mode"] in ("0", "3")
             self.five_button.configure(state="normal" if selectable else "disabled")
             self.metrics["gps"].set("—")

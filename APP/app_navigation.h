@@ -13,7 +13,7 @@ typedef struct {
 
 LocalPose Nav_Pose(void);
 bool Nav_Origin(uint32_t now);
-void Nav_Integrate(uint32_t now);
+void Nav_Integrate(uint32_t now, uint32_t elapsed);
 bool Nav_SetLocal(uint32_t epoch, float x, float y, float speed, uint32_t now, bool line);
 Nav_Result Nav_LocalUpdate(uint32_t now, Wheel_Speeds *speeds);
 bool Nav_Straight(float yaw, float speed, uint32_t now, Wheel_Speeds *speeds);

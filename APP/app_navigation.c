@@ -27,6 +27,13 @@ static float origin_yaw, local_x, local_y, best_distance;
 static bool turning, settling;
 static bool straight_line;
 static float line_x, line_y, line_yaw;
+/* Position estimates are in metres. Never resume power after the final cut. */
+#define FINAL_TOLERANCE_M 0.010f
+static bool coasting, approaching;
+static uint32_t cut_ms;
+static float approach_speed, cut_speed, cut_x, cut_y, cut_yaw;
+/* Equivalent free-roll time, refined from clean stops on the same run. */
+static float coast_s = 0.055f;
 
 /* Re-estimate once after a stop. The shorter V3 windows still track small
  * changes continuously. A turn without wheel feedback can mimic bias. */
@@ -138,7 +145,7 @@ static float Travel(int16_t delta, const Car_WheelConfig *w)
     return (float)(delta * w->encoder_sign) * w->circumference_m / (float)w->counts_per_wheel_rev;
 }
 
-void Nav_Integrate(uint32_t now)
+void Nav_Integrate(uint32_t now, uint32_t elapsed)
 {
     float yaw;
     if (!Nav_GetRelativeYaw(&yaw, now)) {
@@ -151,6 +158,12 @@ void Nav_Integrate(uint32_t now)
     }
     float ds = (Travel(Encoder_GetLeftDelta(), &car_config.left) +
                 Travel(Encoder_GetRightDelta(), &car_config.right)) * 0.5f;
+    /* Filter only the velocity used to predict run-on. Integrate all counts. */
+    if (elapsed && elapsed <= 20u)
+        approach_speed += (1000.0f * ds - approach_speed * (float)elapsed) /
+                          (20.0f + (float)elapsed);
+    else
+        approach_speed = 0;
     float relative = yaw - origin_yaw;
     float mid = (local.yaw + relative) * 0.5f * (float)RAD;
     local.x += ds * sinf(mid);
@@ -206,10 +219,12 @@ bool Nav_SetLocal(uint32_t epoch, float x, float y, float speed, uint32_t now, b
     route_start = last_progress = now;
     best_distance = distance;
     turning = settling = false;
+    coasting = approaching = false;
+    approach_speed = 0;
     return true;
 }
 
-static Nav_Result Seek(float error, float distance, uint32_t now, Wheel_Speeds *speeds)
+static Nav_Result Seek(float error, float distance, uint32_t now, Wheel_Speeds *speeds, bool indoor)
 {
     *speeds = (Wheel_Speeds){0};
     if (settling) {
@@ -220,10 +235,17 @@ static Nav_Result Seek(float error, float distance, uint32_t now, Wheel_Speeds *
             return NAV_DRIVING;
         settling = false;
     }
-    if (fabsf(error) > 35.0f)
+    /* A short approach has too little space to recover a large initial angle. */
+    float threshold = indoor && !approaching ? fminf(35.0f, 7.0f + 65.0f * distance) : 35.0f;
+    if (fabsf(error) > threshold)
         turning = true;
     if (turning) {
-        if (fabsf(error) < 7.0f) {
+        float release = 7.0f;
+        if (indoor) {
+            float rate = filter.previous * car_config.gyro_yaw_sign;
+            release = fminf(8.0f, 1.5f + 0.045f * fmaxf(0, copysignf(1.0f, error) * rate));
+        }
+        if (fabsf(error) < release) {
             turning = false;
             settling = true;
             turn_end = now;
@@ -233,9 +255,43 @@ static Nav_Result Seek(float error, float distance, uint32_t now, Wheel_Speeds *
         if (error < 0) pivot = -pivot;
         *speeds = (Wheel_Speeds){pivot, -pivot};
     } else {
+        if (indoor)
+            approaching = true;
         *speeds = Steer(fminf(cruise_speed, fmaxf(0.08f, distance)), error);
     }
     return NAV_DRIVING;
+}
+
+static Nav_Result FinishLocal(uint32_t now, float remaining)
+{
+    /* Caller sends zero targets on every visit, including the first. */
+    if (!coasting) {
+        coasting = true;
+        cut_ms = now;
+        cut_speed = approach_speed;
+        cut_x = local.x;
+        cut_y = local.y;
+        cut_yaw = local.yaw;
+        return NAV_DRIVING;
+    }
+    if (now - cut_ms > 2000u)
+        return NAV_INVALID;
+    if (now - cut_ms < MOTOR_BRAKE_MS ||
+        !Encoder_QuietFor(ENCODER_LEFT, MOTOR_BRAKE_MS) ||
+        !Encoder_QuietFor(ENCODER_RIGHT, MOTOR_BRAKE_MS))
+        return NAV_DRIVING;
+    if (straight_line)
+        return remaining <= 0.0f && remaining >= -0.02f ? NAV_ARRIVED : NAV_INVALID;
+    if (remaining > FINAL_TOLERANCE_M)
+        return NAV_INVALID;
+    if (cut_speed > 0.035f && cut_speed < 0.14f && fabsf(local.yaw - cut_yaw) < 2.0f) {
+        float a = cut_yaw * (float)RAD;
+        float roll = (local.x - cut_x) * sinf(a) + (local.y - cut_y) * cosf(a);
+        float estimate = roll / cut_speed;
+        if (estimate >= 0.010f && estimate <= 0.110f)
+            coast_s += 0.4f * (estimate - coast_s);
+    }
+    return NAV_ARRIVED;
 }
 
 Nav_Result Nav_LocalUpdate(uint32_t now, Wheel_Speeds *speeds)
@@ -246,8 +302,6 @@ Nav_Result Nav_LocalUpdate(uint32_t now, Wheel_Speeds *speeds)
         return NAV_INVALID;
     float dx = local_x - local.x, dy = local_y - local.y;
     float remaining = straight_line ? dx*line_x + dy*line_y : hypotf(dx, dy);
-    if (!straight_line && remaining <= 0.05f)
-        return NAV_ARRIVED;
     if (remaining + 0.01f < best_distance) {
         best_distance = remaining;
         last_progress = now;
@@ -259,15 +313,25 @@ Nav_Result Nav_LocalUpdate(uint32_t now, Wheel_Speeds *speeds)
         float lateral = dx*line_y - dy*line_x;
         if (fabsf(lateral) > 0.15f || fabsf(line_yaw - (yaw - origin_yaw)) > 20.0f)
             return NAV_INVALID;
-        if (remaining <= 0.0f)
-            return NAV_ARRIVED;
-        float correction = atan2f(lateral, 0.65f) / (float)RAD;
+        if (coasting || remaining <= 0.0f)
+            return FinishLocal(now, remaining);
         float speed = fminf(cruise_speed, fmaxf(0.08f, remaining));
+        float correction = atan2f(lateral, fminf(0.65f, 0.30f + 0.6f * speed)) / (float)RAD;
         *speeds = Steer(speed, line_yaw + correction - (yaw - origin_yaw));
         return NAV_DRIVING;
     }
-    float error = remainderf(atan2f(dx,dy) / (float)RAD - (yaw - origin_yaw), 360.0f);
-    return Seek(error, remaining, now, speeds);
+    if (coasting)
+        return FinishLocal(now, remaining);
+    float error = remainderf(atan2f(dx,dy) / (float)RAD - local.yaw, 360.0f);
+    if (approaching && remaining <= 0.03f) {
+        /* Do not pivot or reverse around a nearly coincident target. */
+        float ahead = remaining * cosf(error * (float)RAD);
+        float lead = fminf(0.008f, fmaxf(0.001f, approach_speed * (coast_s + 0.005f)));
+        if (ahead <= lead)
+            return FinishLocal(now, remaining);
+        error = fminf(12.0f, fmaxf(-12.0f, error * remaining / 0.03f));
+    }
+    return Seek(error, remaining, now, speeds, true);
 }
 
 bool Nav_SetHeading(float degrees, uint32_t now)
@@ -330,5 +394,5 @@ Nav_Result Nav_Update(Gps_Fix fix, uint32_t now, Wheel_Speeds *speeds)
     bearing = (float)(atan2(sin(dlon) * cos(lat2),
                             cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dlon)) / RAD);
     error = WrapHeading(bearing - current + 180.0f) - 180.0f;
-    return Seek(error, (float)distance, now, speeds);
+    return Seek(error, (float)distance, now, speeds, false);
 }

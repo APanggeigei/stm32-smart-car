@@ -10,6 +10,7 @@ class Plant:
     def __init__(self, start=0, gains=(1.0,0.92)):
         e.init(start)
         self.gains = gains
+        self.coast_response = .23
         self.v = [0., 0.]
         self.m = [0., 0.]
         self.x = self.y = self.yaw = 0.
@@ -49,7 +50,7 @@ class Plant:
             duty = raw if direction==1 else -raw
             # Different left/right response, reversed left wiring, friction and coasting.
             desired = self.gains[i]*math.copysign(max(0.,abs(duty)-.055),duty)*(-1 if i==0 else 1)
-            self.v[i] += .23*(desired-self.v[i])
+            self.v[i] += (.23 if raw else self.coast_response)*(desired-self.v[i])
             self.m[i] += .01*self.v[i]
             total = round(self.m[i]/M_PER_TICK)*(-1 if i==0 else 1)
             change.append(total-self.counts[i] if self.broken!=i else 0)
@@ -95,7 +96,7 @@ class Plant:
         pos=self.loc()
         print('goal', x,y,'estimate',pos,'physical model',self.x,self.y,self.yaw)
         assert e.rd(e.sy['mode'],1)==3
-        assert math.hypot(x-pos[1], y-pos[2]) < .065
+        assert math.hypot(x-pos[1], y-pos[2]) <= .0101  # LOC quantizes each axis to 0.1 mm
 
 
 if __name__=='__main__':

@@ -156,7 +156,8 @@ bool Car_SetHeading(float degrees, uint32_t now)
 
 bool Car_SetTarget(double latitude, double longitude, float speed, uint32_t now)
 {
-    if (!armed || mode == CAR_MANUAL ||
+    /* A local approach, including its unpowered settling period, owns the wheels. */
+    if (!armed || mode == CAR_MANUAL || local_target ||
         !Nav_SetTarget(latitude, longitude, speed, Gps_GetFix(now), now) ||
         !Car_KeepAlive(now))
         return false;
@@ -213,6 +214,10 @@ void Car_Task(void)
     elapsed = now - last_control;
     if (elapsed >= CONTROL_MS) {
         last_control = now;
+        /* One common sample for navigation, feedback protection and the PID. */
+        Encoder_Update();
+        if (!Tune_Active())
+            Nav_Integrate(now, elapsed);
         float yaw;
         if ((armed || Tune_Active()) && car_config.imu_enabled &&
             !Nav_GetRelativeYaw(&yaw, now))
@@ -237,8 +242,6 @@ void Car_Task(void)
                 mode = CAR_IDLE;
                 (void)Nav_Origin(now);
             }
-        } else {
-            Nav_Integrate(now);
         }
         wheel_motion |= Encoder_GetLeftDelta() != 0 || Encoder_GetRightDelta() != 0;
     }

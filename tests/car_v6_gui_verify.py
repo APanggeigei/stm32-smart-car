@@ -48,10 +48,12 @@ root.after = lambda *args: None
 for size in ("920x650", "1180x760"):
     root.geometry(size)
     root.update()
-    for widget in (ui.stop_button, ui.heading_button, ui.five_button, ui.arm_button,
+    for widget in (*ui.coord_inputs, ui.precise_button, ui.stop_button, ui.heading_button, ui.five_button, ui.arm_button,
                    ui.zero_btn, ui.send_button, ui.drive_buttons["前进"]):
         assert widget.winfo_ismapped() and widget.winfo_height() >= 20, (size, widget)
         assert widget.winfo_rooty()+widget.winfo_height() <= root.winfo_rooty()+root.winfo_height()
+    assert ui.precise_button.winfo_width() >= 40
+    assert ui.precise_button.winfo_rootx()+ui.precise_button.winfo_width() <= ui.stop_button.winfo_rootx()
 port = ui.port = Port()
 ui.receive("PULSE,1,700,77,0,0,100,0,0,0,X", clock)
 assert "+700" in ui.pulse[3]
@@ -122,15 +124,29 @@ assert ui.pose.phase == 7 and not ui.tuning and not ui.want_armed
 assert "TICK" in port.commands and "ARM" not in port.commands and "KEEP" not in port.commands
 assert ui.pose.limit_mps == 1.0
 assert float(ui.speed.get()) == float(ui.drive_speed.get()) == .2
+before = len(port.commands)
+for x, y in (("nan", "1"), ("", "1"), ("0", "0.03"), ("0", "11"), ("1","inf")):
+    ui.goal_x.set(x)
+    ui.goal_y.set(y)
+    ui.precise_button.invoke()
+    assert not ui.target
+ui.goal_x.set("-0.1234")
+ui.goal_y.set("0.456")
+ui.precise_button.invoke()
+assert ui.target == (-.123, .456) and "估距" in ui.coordinates.get()
+ui.goal_y.set("0.457")
+assert not ui.target and len(port.commands) == before
 ui.five_button.invoke()
 assert ui.target
 old_epoch = ui.pose.epoch
 ui.zero_btn.invoke()
 run(40)
 assert ui.pose.epoch != old_epoch and not ui.target
+assert not ui.goal_x.get() and not ui.goal_y.get()
 ui.arm_button.invoke()
 run(40)
 assert ui.can_drive(clock)
+assert all(widget.instate(["disabled"]) for widget in (*ui.coord_inputs, ui.precise_button))
 ui.press_drive("前进")
 run(70)
 assert e.call("Motor_DriveMask") == 3
@@ -160,6 +176,19 @@ assert port.commands[-1].startswith("GOTO,")
 run(1300)
 print("click", ui.pose, ui.row["mode"], ui.message.get())
 assert ui.row["mode"] == "3" and not ui.want_armed
+e.stopped()
+ui.zero_btn.invoke()
+run(40)
+ui.goal_x.set("0")
+ui.goal_y.set("0.305")
+ui.precise_button.invoke()
+assert ui.target == (0, .305) and not ui.want_armed
+ui.arm_button.invoke()
+run(40)
+ui.send_button.invoke()
+assert port.commands[-1].startswith(f"GOTO,{ui.pose.epoch},0.0000,0.3050,")
+run(500)
+assert ui.row["mode"] == "3" and abs(ui.pose.forward_m - .305) < .01
 e.stopped()
 ui.arm_button.invoke()
 run(40)

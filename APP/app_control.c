@@ -155,7 +155,6 @@ int16_t Control_TrialPwm(const Car_Config *candidate, unsigned side, float speed
 bool Control_Update(Wheel_Speeds target, uint32_t elapsed_ms, bool armed)
 {
     float dt = (float)elapsed_ms * 0.001f;
-    Encoder_Update();
     if (elapsed_ms == 0 || elapsed_ms > 20u) {
         measured = (Wheel_Speeds){0};
         Control_Stop();
