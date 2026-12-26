@@ -224,6 +224,15 @@ bool Nav_SetLocal(uint32_t epoch, float x, float y, float speed, uint32_t now, b
     return true;
 }
 
+/* For local goals only, taper the faster wheel from 80 to 50 mm/s over
+ * the last 50..20 mm. Keep the original launch and pivot commands. */
+static float ApproachLimit(float distance)
+{
+    float limit = distance >= 0.05f ? fmaxf(0.08f, distance)
+                                   : fmaxf(0.05f, 0.03f + distance);
+    return fminf(cruise_speed, limit);
+}
+
 static Nav_Result Seek(float error, float distance, uint32_t now, Wheel_Speeds *speeds, bool indoor)
 {
     *speeds = (Wheel_Speeds){0};
@@ -257,7 +266,9 @@ static Nav_Result Seek(float error, float distance, uint32_t now, Wheel_Speeds *
     } else {
         if (indoor)
             approaching = true;
-        *speeds = Steer(fminf(cruise_speed, fmaxf(0.08f, distance)), error);
+        float speed = indoor ? ApproachLimit(distance)
+                             : fminf(cruise_speed, fmaxf(0.08f, distance));
+        *speeds = Steer(speed, error);
     }
     return NAV_DRIVING;
 }
@@ -315,7 +326,7 @@ Nav_Result Nav_LocalUpdate(uint32_t now, Wheel_Speeds *speeds)
             return NAV_INVALID;
         if (coasting || remaining <= 0.0f)
             return FinishLocal(now, remaining);
-        float speed = fminf(cruise_speed, fmaxf(0.08f, remaining));
+        float speed = ApproachLimit(remaining);
         float correction = atan2f(lateral, fminf(0.65f, 0.30f + 0.6f * speed)) / (float)RAD;
         *speeds = Steer(speed, line_yaw + correction - (yaw - origin_yaw));
         return NAV_DRIVING;
